@@ -1,0 +1,324 @@
+import sys
+import numpy as np
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
+                             QHBoxLayout, QPushButton, QTableWidget, QTableWidgetItem, 
+                             QLabel, QComboBox, QMessageBox, QGroupBox, QTextBrowser)
+from PyQt5.QtCore import Qt
+from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+
+# ===========================
+# 1. BACKEND LOGIC (Engine)
+# ===========================
+
+class Process:
+    def __init__(self, pid, at, bt, pr):
+        self.pid = pid
+        self.arrival_time = at
+        self.burst_time = bt
+        self.priority = pr
+        self.start_time = 0
+        self.end_time = 0
+        self.wait_time = 0
+        self.turnaround_time = 0
+
+class SchedulerEngine:
+    def __init__(self, processes):
+        # Deep copy to avoid modifying original inputs
+        self.processes = [Process(p.pid, p.arrival_time, p.burst_time, p.priority) for p in processes]
+        self.gantt_chart = []  # List of (start, end, pid)
+
+    def run_fcfs(self):
+        # Sort by Arrival Time, then PID
+        ready_queue = sorted(self.processes, key=lambda x: (x.arrival_time, x.pid))
+        self._execute_queue(ready_queue)
+        return ready_queue
+
+    def run_sjf(self):
+        # Sort by Burst Time (Shortest Job First), then Arrival
+        # Simplified non-preemptive SJF
+        ready_queue = sorted(self.processes, key=lambda x: (x.burst_time, x.arrival_time))
+        self._execute_queue(ready_queue)
+        return ready_queue
+
+    def run_priority(self):
+        # Sort by Priority (Lower number = Higher Priority), then Arrival
+        ready_queue = sorted(self.processes, key=lambda x: (x.priority, x.arrival_time))
+        self._execute_queue(ready_queue)
+        return ready_queue
+
+    def _execute_queue(self, queue):
+        current_time = 0
+        self.gantt_chart = []
+        
+        for p in queue:
+            # Handle arrival time gap
+            if current_time < p.arrival_time:
+                current_time = p.arrival_time
+            
+            p.start_time = current_time
+            p.wait_time = current_time - p.arrival_time
+            current_time += p.burst_time
+            p.end_time = current_time
+            p.turnaround_time = p.end_time - p.arrival_time
+            
+            self.gantt_chart.append((p.start_time, p.end_time, p.pid))
+
+# ===========================
+# 2. FRONTEND GUI (PyQt5)
+# ===========================
+
+class MplCanvas(FigureCanvas):
+    def __init__(self, parent=None, width=5, height=4, dpi=100):
+        fig = Figure(figsize=(width, height), dpi=dpi)
+        self.axes = fig.add_subplot(111)
+        super(MplCanvas, self).__init__(fig)
+
+class SchedulerGUI(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Smart CPU Scheduling Advisor")
+        self.setGeometry(100, 100, 1200, 800)
+
+        # Data Storage
+        self.processes = []
+
+        # UI Layouts
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+
+        # --- Input Section ---
+        input_group = QGroupBox("Process Input")
+        input_layout = QVBoxLayout()
+        
+        table_layout = QHBoxLayout()
+        self.table = QTableWidget()
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(["PID", "Arrival Time", "Burst Time", "Priority"])
+        self.table.setRowCount(5)
+        
+        add_btn = QPushButton("Add Process")
+        add_btn.clicked.connect(self.add_process_row)
+        clear_btn = QPushButton("Clear All")
+        clear_btn.clicked.connect(self.clear_table)
+        
+        table_layout.addWidget(self.table)
+        table_layout.addWidget(add_btn)
+        table_layout.addWidget(clear_btn)
+        input_layout.addLayout(table_layout)
+        input_group.setLayout(input_layout)
+        main_layout.addWidget(input_group)
+
+        # --- Controls Section ---
+        control_layout = QHBoxLayout()
+        
+        algo_label = QLabel("Algorithm:")
+        self.algo_combo = QComboBox()
+        self.algo_combo.addItems(["FCFS", "SJF", "Priority", "Smart Advisor"])
+        
+        run_btn = QPushButton("Run Simulation")
+        run_btn.clicked.connect(self.run_simulation)
+        
+        control_layout.addWidget(algo_label)
+        control_layout.addWidget(self.algo_combo)
+        control_layout.addWidget(run_btn)
+        main_layout.addLayout(control_layout)
+
+        # --- Output Section ---
+        output_layout = QHBoxLayout()
+        
+        # Stats Box
+        self.stats_browser = QTextBrowser()
+        self.stats_browser.setPlaceholderText("Statistics will appear here...")
+        
+        # Gantt Chart
+        self.canvas = MplCanvas(self, width=5, height=4, dpi=100)
+        
+        output_layout.addWidget(self.stats_browser, 1)
+        output_layout.addWidget(self.canvas, 2)
+        
+        main_layout.addLayout(output_layout)
+
+    def add_process_row(self):
+        row_count = self.table.rowCount()
+        self.table.insertRow(row_count)
+        # Auto-fill PID
+        self.table.setItem(row_count, 0, QTableWidgetItem(f"P{row_count+1}"))
+
+    def clear_table(self):
+        self.table.setRowCount(0)
+        self.table.insertRow(0)
+        self.processes = []
+
+    def get_inputs_from_table(self):
+        processes = []
+        rows = self.table.rowCount()
+        
+        for i in range(rows):
+            try:
+                pid_item = self.table.item(i, 0)
+                at_item = self.table.item(i, 1)
+                bt_item = self.table.item(i, 2)
+                pr_item = self.table.item(i, 3)
+
+                if pid_item and at_item and bt_item and pr_item:
+                    pid = pid_item.text()
+                    at = int(at_item.text())
+                    bt = int(bt_item.text())
+                    pr = int(pr_item.text())
+                    processes.append(Process(pid, at, bt, pr))
+            except (ValueError, AttributeError):
+                QMessageBox.warning(self, "Input Error", "Please ensure all fields contain valid integers.")
+                return None
+        return processes
+
+    def run_simulation(self):
+        # 1. Get Data
+        processes = self.get_inputs_from_table()
+        if not processes:
+            QMessageBox.warning(self, "Error", "No processes added.")
+            return
+
+        selected_algo = self.algo_combo.currentText()
+        engine = SchedulerEngine(processes)
+        result_processes = []
+        
+        # 2. Run Logic
+        if selected_algo == "Smart Advisor":
+            self.run_smart_advisor(processes)
+            return
+        elif selected_algo == "FCFS":
+            result_processes = engine.run_fcfs()
+        elif selected_algo == "SJF":
+            result_processes = engine.run_sjf()
+        elif selected_algo == "Priority":
+            result_processes = engine.run_priority()
+
+        # 3. Visualize
+        self.plot_gantt(engine.gantt_chart)
+        self.display_stats(result_processes, selected_algo)
+
+    def run_smart_advisor(self, processes):
+        """
+        The 'Smart' part: Simulates all algorithms and picks the best 
+        based on minimizing Average Waiting Time.
+        """
+        engines = {
+            "FCFS": SchedulerEngine(processes),
+            "SJF": SchedulerEngine(processes),
+            "Priority": SchedulerEngine(processes)
+        }
+
+        results = {}
+        
+        # Run all internal simulations
+        results["FCFS"] = engines["FCFS"].run_fcfs()
+        results["SJF"] = engines["SJF"].run_sjf()
+        results["Priority"] = engines["Priority"].run_priority()
+
+        # Analyze metrics using Numpy
+        stats = {}
+        best_algo = None
+        min_wt = float('inf')
+
+        for name, proc_list in results.items():
+            waiting_times = [p.wait_time for p in proc_list]
+            avg_wt = np.mean(waiting_times)
+            stats[name] = avg_wt
+            
+            if avg_wt < min_wt:
+                min_wt = avg_wt
+                best_algo = name
+
+        # Display recommendation
+        msg = f"<b>Smart Advisor Recommendation:</b><br>"
+        msg += f"The best algorithm for this specific workload is <b>{best_algo}</b>.<br>"
+        msg += f"It yields the lowest Average Waiting Time of {min_wt:.2f} units.<br><br>"
+        msg += f"<b>Comparison (Avg Waiting Time):</b><br>"
+        for k, v in stats.items():
+            msg += f"- {k}: {v:.2f}<br>"
+        
+        self.stats_browser.setHtml(msg)
+        
+        # Automatically run the best one for visualization
+        engine = engines[best_algo]
+        # We need to re-run because run_fcfs modifies the list in place logic
+        # But since we copied lists in init, we just access the gantt chart
+        self.plot_gantt(engine.gantt_chart)
+        
+        # Determine the result_processes based on best_algo
+        if best_algo == "FCFS":
+            result_processes = engines["FCFS"].run_fcfs()
+        elif best_algo == "SJF":
+            result_processes = engines["SJF"].run_sjf()
+        elif best_algo == "Priority":
+            result_processes = engines["Priority"].run_priority()
+            
+        self.display_stats(result_processes, best_algo + " (Recommended)")
+
+    def display_stats(self, proc_list, algo_name):
+        waiting_times = [p.wait_time for p in proc_list]
+        turnaround_times = [p.turnaround_time for p in proc_list]
+
+        avg_wt = np.mean(waiting_times)
+        avg_tat = np.mean(turnaround_times)
+        
+        # Simple variance to show stability
+        std_wt = np.std(waiting_times)
+
+        html = f"<h3>{algo_name} Results</h3>"
+        html += "<table border='1' cellpadding='5'>"
+        html += "<tr><th>PID</th><th>AT</th><th>BT</th><th>WT</th><th>TAT</th></tr>"
+        
+        for p in proc_list:
+            html += f"<tr><td>{p.pid}</td><td>{p.arrival_time}</td><td>{p.burst_time}</td><td>{p.wait_time}</td><td>{p.turnaround_time}</td></tr>"
+        
+        html += "</table><br>"
+        html += f"<b>Average Waiting Time:</b> {avg_wt:.2f}<br>"
+        html += f"<b>Average Turnaround Time:</b> {avg_tat:.2f}<br>"
+        html += f"<b>Std Dev Waiting Time:</b> {std_wt:.2f}"
+        
+        self.stats_browser.setHtml(html)
+
+    def plot_gantt(self, gantt_data):
+        self.canvas.axes.clear()
+        
+        # Colors for PIDs
+        colors = {}
+        
+        for i, (start, end, pid) in enumerate(gantt_data):
+            duration = end - start
+            # Generate a consistent color based on PID string
+            if pid not in colors:
+                colors[pid] = np.random.rand(3,)
+            
+            self.canvas.axes.barh(0, duration, left=start, height=0.5, 
+                                   color=colors[pid], edgecolor='black', label=pid)
+            
+            # Add text label in the middle of the bar
+            self.canvas.axes.text(start + duration/2, 0, pid, 
+                                  ha='center', va='center', color='white', fontweight='bold')
+
+        self.canvas.axes.set_yticks([0])
+        self.canvas.axes.set_yticklabels(['CPU'])
+        self.canvas.axes.set_xlabel("Time")
+        self.canvas.axes.set_title("Execution Timeline (Gantt Chart)")
+        self.canvas.axes.grid(True, axis='x', linestyle='--', alpha=0.3)
+        
+        # Remove duplicate labels in legend
+        handles, labels = self.canvas.axes.get_legend_handles_labels()
+        by_label = dict(zip(labels, handles))
+        self.canvas.axes.legend(by_label.values(), by_label.keys(), loc='upper right')
+
+        self.canvas.draw()
+
+# ===========================
+# 3. MAIN ENTRY POINT
+# ===========================
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = SchedulerGUI()
+    window.show()
+    sys.exit(app.exec_())
